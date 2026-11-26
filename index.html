@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>夏目友人帐 妖怪录</title>
   <link rel="preload" href="assets/images/ui/logo-avatar.webp" as="image" type="image/webp" fetchpriority="high">
-  <link rel="preload" href="assets/videos/hero-welcome.webm" as="video" type="video/webm">
-  <link rel="preload" href="assets/videos/reveal-book.webm" as="video" type="video/webm">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preload" href="https://fonts.googleapis.com/css2?family=Kaisei+Decol:wght@500&family=Noto+Serif+SC:wght@300;900&display=block" as="style">
@@ -331,6 +329,7 @@
     }
 
     .hero-visual {
+      position: relative;
       justify-self: end;
       width: min(100%, 420px);
     }
@@ -341,6 +340,28 @@
       width: 100%;
       height: auto;
       forced-color-adjust: none;
+    }
+
+    /* The still image sizes the box; the video sits on top and only fades in once it is really playing. */
+    .hero-visual .hero-still {
+      transition: opacity 600ms ease;
+    }
+
+    .hero-visual .hero-video {
+      position: absolute;
+      inset: 0;
+      height: 100%;
+      object-fit: contain;
+      opacity: 0;
+      transition: opacity 600ms ease;
+    }
+
+    .hero-visual.is-video-playing .hero-video {
+      opacity: 1;
+    }
+
+    .hero-visual.is-video-playing .hero-still {
+      opacity: 0;
     }
 
     .scroll-cue-wrap {
@@ -613,7 +634,28 @@
     .video-panel {
       background: transparent;
       box-shadow: none;
+    }
+
+    /* While the reveal plays, a tap anywhere skips it; only the close button exits. */
+    #videoOverlay {
       cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #imageOverlay.is-open .book-panel {
+      animation: bookPanelIn 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes bookPanelIn {
+      from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+      }
+
+      to {
+        opacity: 1;
+        transform: none;
+      }
     }
 
     .skip-hint {
@@ -1221,9 +1263,7 @@
           <p class="hero-copy">收录每一季每一集的妖怪身影，把那些短暂相逢安静留在纸页之间。</p>
         </div>
         <figure class="hero-visual" aria-hidden="true">
-          <video class="hero-video" autoplay muted loop playsinline preload="auto" width="720" height="854">
-            <source src="assets/videos/hero-welcome.webm" type="video/webm">
-          </video>
+          <img class="hero-still" src="assets/images/ui/hero-character-user-transparent.webp" alt="" width="1080" height="1280" fetchpriority="high">
         </figure>
         <div class="scroll-cue-wrap" aria-hidden="true">
           <div class="scroll-cue">
@@ -1241,8 +1281,8 @@
   <div class="overlay" id="videoOverlay" aria-label="播放视频">
     <div class="video-panel">
       <button class="close-button" id="closeVideo" type="button" aria-label="关闭视频">&times;</button>
-      <video id="introVideo" src="assets/videos/reveal-book.webm" playsinline preload="auto"></video>
-      <p class="skip-hint">点击画面可跳过动画</p>
+      <video id="introVideo" playsinline webkit-playsinline preload="none"></video>
+      <p class="skip-hint">点击任意位置跳过动画</p>
     </div>
   </div>
 
@@ -1264,6 +1304,7 @@
 
   <script>
     const assets = {
+      heroVideo: "assets/videos/hero-welcome.webm",
       revealVideo: "assets/videos/reveal-book.webm",
       placeholderMonster: "assets/images/monsters/placeholder.png",
       placeholderMonsterThumb: "assets/images/monsters/thumbs/placeholder.webp",
@@ -1286,7 +1327,7 @@
     const catalog = document.querySelector("#catalog");
     const videoOverlay = document.querySelector("#videoOverlay");
     const imageOverlay = document.querySelector("#imageOverlay");
-    const videoPanel = document.querySelector(".video-panel");
+    const heroVisual = document.querySelector(".hero-visual");
     const bookPanel = document.querySelector("#bookPanel");
     const imageTitle = document.querySelector("#imageTitle");
     const monsterNameText = document.querySelector("#monsterNameText");
@@ -1299,6 +1340,19 @@
     let selectedTitle = "";
     let selectedName = "";
     let selectedImage = assets.placeholderMonster;
+
+    // Both videos are transparent VP9 WebM. Apple WebKit (Safari, and every browser on iPhone/iPad)
+    // can't render that alpha channel and in-app web views may force a fullscreen player, so there
+    // we never play them: the hero stays a still image and the reveal goes straight to the book.
+    const isAppleWebKit = (() => {
+      const userAgent = navigator.userAgent || "";
+      return /AppleWebKit/i.test(userAgent) && !/(Chrome|Chromium)\/|Android/i.test(userAgent);
+    })();
+    const canPlayAlphaWebm = !isAppleWebKit && introVideo.canPlayType('video/webm; codecs="vp9"') !== "";
+    const revealStartTimeoutMs = 3000;
+    let revealVideoEnabled = canPlayAlphaWebm;
+    let revealSession = 0;
+    let revealStartTimer = 0;
 
     function setTheme(theme, shouldStore = true) {
       document.documentElement.dataset.theme = theme;
@@ -1449,24 +1503,92 @@
       });
     }
 
-    function warmRevealVideo() {
-      if (introVideo.readyState > 0) {
+    function mountHeroVideo() {
+      if (!canPlayAlphaWebm || !heroVisual) {
         return;
       }
 
-      introVideo.load();
+      const video = document.createElement("video");
+      video.className = "hero-video";
+      video.muted = true;
+      video.defaultMuted = true;
+      video.loop = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "");
+      video.setAttribute("webkit-playsinline", "");
+      video.preload = "auto";
+      video.width = 720;
+      video.height = 854;
+      video.addEventListener("playing", () => heroVisual.classList.add("is-video-playing"), { once: true });
+      video.addEventListener("error", () => {
+        heroVisual.classList.remove("is-video-playing");
+        video.remove();
+      }, { once: true });
+      video.src = assets.heroVideo;
+      heroVisual.append(video);
+
+      const playRequest = video.play();
+
+      if (playRequest && typeof playRequest.catch === "function") {
+        playRequest.catch(() => {
+          // Autoplay blocked: keep showing the still image.
+        });
+      }
+    }
+
+    function prepareRevealVideo() {
+      if (!revealVideoEnabled || introVideo.getAttribute("src") === assets.revealVideo) {
+        return;
+      }
+
+      introVideo.preload = "auto";
+      introVideo.setAttribute("src", assets.revealVideo);
+    }
+
+    function disableRevealVideo() {
+      revealVideoEnabled = false;
+      window.clearTimeout(revealStartTimer);
+    }
+
+    // Leave the reveal for the book page, but only if this reveal is still the one on screen.
+    function finishReveal(session = revealSession) {
+      if (session !== revealSession || !videoOverlay.classList.contains("is-open")) {
+        return;
+      }
+
+      skipVideo();
+    }
+
+    function exitForcedFullscreen() {
+      disableRevealVideo();
+
+      try {
+        introVideo.webkitExitFullscreen?.();
+      } catch (error) {
+        // Not in WebKit fullscreen.
+      }
+
+      if (document.fullscreenElement === introVideo) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+
+      finishReveal();
     }
 
     function playEpisode(episodeData) {
       selectedTitle = episodeData.title;
       selectedName = episodeData.name || "";
       selectedImage = episodeData.image;
-      introVideo.pause();
 
-      if (introVideo.getAttribute("src") !== assets.revealVideo) {
-        introVideo.setAttribute("src", assets.revealVideo);
-        introVideo.load();
+      if (!revealVideoEnabled) {
+        showMonsterImage();
+        return;
       }
+
+      const session = ++revealSession;
+      introVideo.pause();
+      prepareRevealVideo();
 
       videoOverlay.classList.add("is-open");
       imageOverlay.classList.remove("is-open");
@@ -1478,17 +1600,19 @@
         introVideo.load();
       }
 
+      // If the video hasn't started within a few seconds (slow network, stalled decoder), go to the book.
+      window.clearTimeout(revealStartTimer);
+      revealStartTimer = window.setTimeout(() => finishReveal(session), revealStartTimeoutMs);
+
       const playRequest = introVideo.play();
 
       if (playRequest && typeof playRequest.catch === "function") {
-        playRequest.catch(() => {
-          videoOverlay.classList.remove("is-open");
-          document.body.classList.remove("has-overlay");
-        });
+        playRequest.catch(() => finishReveal(session));
       }
     }
 
     function showMonsterImage() {
+      window.clearTimeout(revealStartTimer);
       videoOverlay.classList.remove("is-open");
       imageTitle.textContent = selectedTitle;
       monsterNameText.textContent = selectedName || selectedTitle;
@@ -1520,6 +1644,7 @@
     }
 
     function closeVideoOverlay() {
+      window.clearTimeout(revealStartTimer);
       introVideo.pause();
       introVideo.currentTime = 0;
       videoOverlay.classList.remove("is-open");
@@ -1538,9 +1663,19 @@
     }
 
     introVideo.addEventListener("ended", showMonsterImage);
+    introVideo.addEventListener("playing", () => window.clearTimeout(revealStartTimer));
+    introVideo.addEventListener("error", () => {
+      disableRevealVideo();
+      finishReveal();
+    });
+    introVideo.addEventListener("webkitbeginfullscreen", exitForcedFullscreen);
+    document.addEventListener("fullscreenchange", () => {
+      if (document.fullscreenElement === introVideo) {
+        exitForcedFullscreen();
+      }
+    });
     closeVideo.addEventListener("click", closeVideoOverlay);
     closeImage.addEventListener("click", closeImageOverlay);
-    videoPanel.addEventListener("click", skipVideo);
     bookPanel.addEventListener("click", (event) => {
       if (event.target.closest(".close-button")) {
         return;
@@ -1561,11 +1696,8 @@
       event.stopPropagation();
     });
 
-    videoOverlay.addEventListener("click", (event) => {
-      if (event.target === videoOverlay) {
-        closeVideoOverlay();
-      }
-    });
+    // The close button stops propagation, so every other tap on the reveal overlay skips to the book.
+    videoOverlay.addEventListener("click", () => finishReveal());
 
     imageOverlay.addEventListener("click", (event) => {
       if (event.target === imageOverlay) {
@@ -1582,13 +1714,9 @@
 
     setTheme(document.documentElement.dataset.theme || "dark", false);
     warmNameFont();
+    mountHeroVideo();
+    prepareRevealVideo();
     loadCatalog().then(renderCatalog);
-
-    if ("requestIdleCallback" in window) {
-      requestIdleCallback(warmRevealVideo, { timeout: 1600 });
-    } else {
-      window.setTimeout(warmRevealVideo, 800);
-    }
   </script>
 </body>
 </html>
