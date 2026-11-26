@@ -155,6 +155,19 @@ Koyeb 端口配置：
 代理 TCP 访问：关闭
 ```
 
+## Koyeb CLI 运维
+
+本机已安装 `koyeb` CLI，登录配置在 `~/.koyeb.yaml`（用户级 token，权限 600）。线上服务为 `selected-gerty/natsumebook`。
+
+- 自动部署目前没有生效：2026-05-13 之后推送到 `main` 的提交都没有触发部署（2026-11-26 核实）。推送后需要手动部署：
+
+  ```bash
+  koyeb services redeploy selected-gerty/natsumebook --wait
+  ```
+
+- `ADMIN_PASSWORD` 引用 Koyeb secret `natsumebook-admin-password`。要改密码，在 Koyeb 控制台的 Secrets 页面修改这个 secret，然后重新部署。
+- 查看运行日志：`koyeb services logs selected-gerty/natsumebook`；构建日志加 `-t build`。
+
 ## Supabase 初始化
 
 在 Supabase Dashboard 打开 SQL Editor，新建查询，粘贴并运行：
