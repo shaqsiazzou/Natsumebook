@@ -879,6 +879,39 @@
       cursor: pointer;
     }
 
+    .overlay:focus {
+      outline: none;
+    }
+
+    /* Keyboard focus stays visible inside the book even though mouse focus rings are hidden there. */
+    .overlay .close-button:focus-visible {
+      outline: 2px solid rgba(255, 247, 224, 0.85);
+      outline-offset: 2px;
+    }
+
+    .book-panel .monster-slot:focus-visible {
+      outline: 2px solid rgba(255, 247, 224, 0.7);
+      outline-offset: 4px;
+    }
+
+    .flip-hint {
+      position: absolute;
+      right: 0;
+      bottom: 5%;
+      left: 0;
+      margin: 0;
+      color: rgba(56, 43, 29, 0.42);
+      font-family: "Noto Serif SC", "Songti SC", serif;
+      font-size: 12px;
+      letter-spacing: 0.4em;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    .flip-hint[hidden] {
+      display: none;
+    }
+
     @media (max-width: 720px) {
       :root {
         --page-bg: #141414;
@@ -1231,6 +1264,28 @@
         text-shadow: 0 -18px 42px var(--mobile-transition-glow);
       }
     }
+
+    /* Respect the system "reduce motion" setting: no looping, floating, lifting or flipping animations. */
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+
+      .episode-card:hover,
+      .episode-card:focus-visible,
+      .episode-card:hover img,
+      .season-toggle:hover,
+      .season-toggle:focus-visible,
+      .season-toggle:hover .season-arrow,
+      .season-toggle:focus-visible .season-arrow {
+        transform: none;
+      }
+    }
   </style>
 </head>
 <body>
@@ -1278,7 +1333,7 @@
     <main id="catalog"></main>
   </div>
 
-  <div class="overlay" id="videoOverlay" aria-label="播放视频">
+  <div class="overlay" id="videoOverlay" role="dialog" aria-modal="true" aria-label="妖怪揭晓动画，点击任意位置或按回车跳过" tabindex="-1">
     <div class="video-panel">
       <button class="close-button" id="closeVideo" type="button" aria-label="关闭视频">&times;</button>
       <video id="introVideo" playsinline webkit-playsinline preload="none"></video>
@@ -1286,14 +1341,15 @@
     </div>
   </div>
 
-  <div class="overlay" id="imageOverlay" aria-label="妖怪图片">
+  <div class="overlay" id="imageOverlay" role="dialog" aria-modal="true" aria-labelledby="imageTitle" tabindex="-1">
     <div class="book-panel is-name-stage" id="bookPanel">
-      <button class="close-button" id="closeImage" type="button" aria-label="关闭图片">&times;</button>
+      <button class="close-button" id="closeImage" type="button" aria-label="关闭图鉴">&times;</button>
       <img class="book-frame" src="assets/images/ui/book-frame.webp" alt="">
       <p class="book-title" id="imageTitle"></p>
-      <div class="monster-slot">
+      <div class="monster-slot" id="monsterSlot" role="button" tabindex="0" aria-label="翻页，查看妖怪图片">
         <div class="book-page book-name-page">
           <span class="monster-name-text" id="monsterNameText"></span>
+          <p class="flip-hint" id="flipHint">轻触翻页</p>
         </div>
         <div class="book-page book-image-page">
           <img id="monsterImage" src="assets/images/monsters/thumbs/placeholder.webp" alt="" draggable="false">
@@ -1324,6 +1380,14 @@
 
     let catalogData = defaultCatalogData;
 
+    const catalogCacheKey = "nazumi-catalog-cache";
+    const catalogFetchTimeoutMs = 8000;
+    const expandedSeasons = new Set([1]);
+    let currentEpisodeKey = "";
+    let overlayWasOpen = false;
+    let hasFlippedBook = false;
+
+    const pageContent = document.querySelector(".page-content");
     const catalog = document.querySelector("#catalog");
     const videoOverlay = document.querySelector("#videoOverlay");
     const imageOverlay = document.querySelector("#imageOverlay");
@@ -1332,6 +1396,7 @@
     const imageTitle = document.querySelector("#imageTitle");
     const monsterNameText = document.querySelector("#monsterNameText");
     const monsterImage = document.querySelector("#monsterImage");
+    const flipHint = document.querySelector("#flipHint");
     const closeVideo = document.querySelector("#closeVideo");
     const closeImage = document.querySelector("#closeImage");
     const themeToggle = document.querySelector("#themeToggle");
@@ -1349,8 +1414,10 @@
       return /AppleWebKit/i.test(userAgent) && !/(Chrome|Chromium)\/|Android/i.test(userAgent);
     })();
     const canPlayAlphaWebm = !isAppleWebKit && introVideo.canPlayType('video/webm; codecs="vp9"') !== "";
+    // People who turned on "reduce motion" get the still hero and go straight to the book.
+    const prefersReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     const revealStartTimeoutMs = 3000;
-    let revealVideoEnabled = canPlayAlphaWebm;
+    let revealVideoEnabled = canPlayAlphaWebm && !prefersReducedMotion;
     let revealSession = 0;
     let revealStartTimer = 0;
 
@@ -1402,26 +1469,89 @@
       });
     }
 
-    async function loadCatalog() {
+    function readCachedCatalog() {
       try {
-        catalogData = normalizeCatalogData(await fetchCatalogData(assets.catalogApi));
+        const cached = localStorage.getItem(catalogCacheKey);
+        return cached ? normalizeCatalogData(JSON.parse(cached)) : null;
       } catch (error) {
-        try {
-          catalogData = normalizeCatalogData(await fetchCatalogData(assets.localCatalog));
-        } catch (fallbackError) {
-          catalogData = defaultCatalogData;
-        }
+        return null;
       }
     }
 
-    async function fetchCatalogData(url) {
-      const response = await fetch(url, { cache: "no-store" });
+    function writeCachedCatalog(nextCatalogData) {
+      try {
+        localStorage.setItem(catalogCacheKey, JSON.stringify(nextCatalogData));
+      } catch (error) {
+        // Storage can be full or unavailable; the page works without the cache.
+      }
+    }
 
-      if (!response.ok) {
-        throw new Error(`Catalog request failed: ${response.status}`);
+    // Fetch fresh data (API first, then the bundled JSON) and re-render only if something changed.
+    async function refreshCatalog() {
+      let nextCatalogData = null;
+
+      try {
+        nextCatalogData = normalizeCatalogData(await fetchCatalogData(assets.catalogApi, catalogFetchTimeoutMs));
+        writeCachedCatalog(nextCatalogData);
+      } catch (error) {
+        if (catalogData !== defaultCatalogData) {
+          return;
+        }
+
+        try {
+          nextCatalogData = normalizeCatalogData(await fetchCatalogData(assets.localCatalog, catalogFetchTimeoutMs));
+        } catch (fallbackError) {
+          return;
+        }
       }
 
-      return response.json();
+      if (JSON.stringify(nextCatalogData) === JSON.stringify(catalogData)) {
+        return;
+      }
+
+      catalogData = nextCatalogData;
+      renderCatalog();
+      refreshOpenEpisode();
+    }
+
+    async function fetchCatalogData(url, timeoutMs) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+
+        if (!response.ok) {
+          throw new Error(`Catalog request failed: ${response.status}`);
+        }
+
+        return await response.json();
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+
+    function episodeKey(season, episode) {
+      return `s${season}e${episode}`;
+    }
+
+    function findEpisode(key) {
+      const match = /^s(\d+)e(\d+)$/.exec(key || "");
+
+      if (!match) {
+        return null;
+      }
+
+      const season = Number(match[1]);
+      const episode = Number(match[2]);
+      const seasonData = catalogData.find((item) => item.season === season);
+      const episodeData = seasonData?.episodes.find((item) => item.episode === episode);
+
+      return episodeData ? { season, episodeData } : null;
+    }
+
+    function routeKeyFromLocation() {
+      return /^#(s\d+e\d+)$/.exec(location.hash)?.[1] || "";
     }
 
     function normalizeCatalogData(nextCatalogData) {
@@ -1441,6 +1571,7 @@
     }
 
     function renderCatalog() {
+      const focusedKey = document.activeElement?.dataset?.episodeKey;
       catalog.replaceChildren();
 
       catalogData.forEach((seasonData) => {
@@ -1448,7 +1579,7 @@
         section.className = "season";
 
         const seasonId = `season-${seasonData.season}`;
-        const isExpanded = seasonData.season === 1;
+        const isExpanded = expandedSeasons.has(seasonData.season);
         const heading = document.createElement("h2");
         heading.className = "season-header";
         heading.innerHTML = `
@@ -1477,6 +1608,7 @@
           button.setAttribute("aria-expanded", String(nextExpanded));
           meta.textContent = nextExpanded ? "正在显示本季内容" : "点击展开剧集";
           grid.hidden = !nextExpanded;
+          expandedSeasons[nextExpanded ? "add" : "delete"](seasonData.season);
         });
 
         seasonData.episodes.forEach((episodeData) => {
@@ -1493,7 +1625,8 @@
           const label = document.createElement("span");
           label.textContent = episodeData.title;
           card.append(thumbnail, label);
-          card.addEventListener("click", () => playEpisode(episodeData));
+          card.dataset.episodeKey = episodeKey(seasonData.season, episodeData.episode);
+          card.addEventListener("click", () => playEpisode(seasonData.season, episodeData));
           grid.append(card);
         });
 
@@ -1501,10 +1634,26 @@
         section.append(grid);
         catalog.append(section);
       });
+
+      if (focusedKey) {
+        catalog.querySelector(`[data-episode-key="${focusedKey}"]`)?.focus({ preventScroll: true });
+      }
+    }
+
+    function expandSeason(season) {
+      expandedSeasons.add(season);
+      const button = catalog.querySelector(`[aria-controls="season-${season}-episodes"]`);
+      const grid = catalog.querySelector(`#season-${season}-episodes`);
+
+      if (button && grid) {
+        button.setAttribute("aria-expanded", "true");
+        button.querySelector(".season-meta").textContent = "正在显示本季内容";
+        grid.hidden = false;
+      }
     }
 
     function mountHeroVideo() {
-      if (!canPlayAlphaWebm || !heroVisual) {
+      if (!canPlayAlphaWebm || prefersReducedMotion || !heroVisual) {
         return;
       }
 
@@ -1576,10 +1725,16 @@
       finishReveal();
     }
 
-    function playEpisode(episodeData) {
+    function selectEpisode(season, episodeData) {
+      currentEpisodeKey = episodeKey(season, episodeData.episode);
       selectedTitle = episodeData.title;
       selectedName = episodeData.name || "";
       selectedImage = episodeData.image;
+    }
+
+    function playEpisode(season, episodeData) {
+      selectEpisode(season, episodeData);
+      enterEpisodeRoute(currentEpisodeKey);
 
       if (!revealVideoEnabled) {
         showMonsterImage();
@@ -1592,7 +1747,8 @@
 
       videoOverlay.classList.add("is-open");
       imageOverlay.classList.remove("is-open");
-      document.body.classList.add("has-overlay");
+      syncOverlayState();
+      videoOverlay.focus({ preventScroll: true });
 
       try {
         introVideo.currentTime = 0;
@@ -1611,16 +1767,39 @@
       }
     }
 
-    function showMonsterImage() {
-      window.clearTimeout(revealStartTimer);
-      videoOverlay.classList.remove("is-open");
+    function fillBookPage() {
       imageTitle.textContent = selectedTitle;
       monsterNameText.textContent = selectedName || selectedTitle;
       monsterImage.src = selectedImage;
+      monsterImage.alt = `${selectedName || selectedTitle} 的图鉴插画`;
+    }
+
+    function showMonsterImage() {
+      window.clearTimeout(revealStartTimer);
+      videoOverlay.classList.remove("is-open");
+      fillBookPage();
       bookPanel.classList.remove("is-image-stage");
       bookPanel.classList.add("is-name-stage");
+      flipHint.hidden = hasFlippedBook;
       imageOverlay.classList.add("is-open");
-      document.body.classList.add("has-overlay");
+      syncOverlayState();
+      imageOverlay.focus({ preventScroll: true });
+    }
+
+    // Fresh catalog data arrived while an episode is open: update its text and image in place.
+    function refreshOpenEpisode() {
+      const isOpen = videoOverlay.classList.contains("is-open") || imageOverlay.classList.contains("is-open");
+      const match = isOpen ? findEpisode(currentEpisodeKey) : null;
+
+      if (!match) {
+        return;
+      }
+
+      selectEpisode(match.season, match.episodeData);
+
+      if (imageOverlay.classList.contains("is-open")) {
+        fillBookPage();
+      }
     }
 
     function toggleBookPage() {
@@ -1628,6 +1807,69 @@
 
       bookPanel.classList.toggle("is-name-stage", !shouldShowImage);
       bookPanel.classList.toggle("is-image-stage", shouldShowImage);
+      hasFlippedBook = true;
+      flipHint.hidden = true;
+    }
+
+    // Keeps the page behind an open overlay blurred and inert, and returns focus to the card on close.
+    function syncOverlayState() {
+      const isOpen = videoOverlay.classList.contains("is-open") || imageOverlay.classList.contains("is-open");
+      document.body.classList.toggle("has-overlay", isOpen);
+      pageContent.inert = isOpen;
+
+      if (overlayWasOpen && !isOpen && currentEpisodeKey) {
+        catalog.querySelector(`[data-episode-key="${currentEpisodeKey}"]`)?.focus({ preventScroll: true });
+      }
+
+      overlayWasOpen = isOpen;
+    }
+
+    // Each open episode gets its own history entry (#s1e3), so the phone's back button closes it
+    // and the link can be shared.
+    function enterEpisodeRoute(key) {
+      const hash = `#${key}`;
+
+      if (location.hash === hash) {
+        return;
+      }
+
+      try {
+        history.pushState({ natsumeEpisode: hash }, "", hash);
+      } catch (error) {
+        // History can be unavailable in sandboxed frames; the overlay still works.
+      }
+    }
+
+    function leaveEpisodeRoute() {
+      if (!routeKeyFromLocation()) {
+        return;
+      }
+
+      try {
+        if (history.state?.natsumeEpisode === location.hash) {
+          history.back();
+        } else {
+          history.replaceState(null, "", location.pathname + location.search);
+        }
+      } catch (error) {
+        // Ignore history errors; the overlay is already closed.
+      }
+    }
+
+    function openRouteFromLocation() {
+      const key = routeKeyFromLocation();
+      const match = key ? findEpisode(key) : null;
+
+      if (!match) {
+        return false;
+      }
+
+      selectEpisode(match.season, match.episodeData);
+      expandSeason(match.season);
+      catalog.querySelector(`[data-episode-key="${key}"]`)?.scrollIntoView({ block: "center" });
+      introVideo.pause();
+      showMonsterImage();
+      return true;
     }
 
     function warmNameFont() {
@@ -1648,17 +1890,28 @@
       introVideo.pause();
       introVideo.currentTime = 0;
       videoOverlay.classList.remove("is-open");
-      if (!imageOverlay.classList.contains("is-open")) {
-        document.body.classList.remove("has-overlay");
-      }
+      syncOverlayState();
     }
 
     function closeImageOverlay() {
       imageOverlay.classList.remove("is-open");
       bookPanel.classList.remove("is-image-stage");
       bookPanel.classList.add("is-name-stage");
-      if (!videoOverlay.classList.contains("is-open")) {
-        document.body.classList.remove("has-overlay");
+      syncOverlayState();
+    }
+
+    function hideOverlays() {
+      closeVideoOverlay();
+      closeImageOverlay();
+    }
+
+    // User-initiated close (×, Esc, tapping outside the book): also drop the #s1e3 history entry.
+    function closeEpisode() {
+      const wasOpen = videoOverlay.classList.contains("is-open") || imageOverlay.classList.contains("is-open");
+      hideOverlays();
+
+      if (wasOpen) {
+        leaveEpisodeRoute();
       }
     }
 
@@ -1674,8 +1927,8 @@
         exitForcedFullscreen();
       }
     });
-    closeVideo.addEventListener("click", closeVideoOverlay);
-    closeImage.addEventListener("click", closeImageOverlay);
+    closeVideo.addEventListener("click", closeEpisode);
+    closeImage.addEventListener("click", closeEpisode);
     bookPanel.addEventListener("click", (event) => {
       if (event.target.closest(".close-button")) {
         return;
@@ -1701,14 +1954,36 @@
 
     imageOverlay.addEventListener("click", (event) => {
       if (event.target === imageOverlay) {
-        closeImageOverlay();
+        closeEpisode();
       }
     });
 
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
-        closeVideoOverlay();
-        closeImageOverlay();
+        closeEpisode();
+        return;
+      }
+
+      // Enter/Space skips the reveal or flips the book page, unless a real button (×) has focus.
+      if ((event.key !== "Enter" && event.key !== " ") || event.target.closest?.("button")) {
+        return;
+      }
+
+      if (videoOverlay.classList.contains("is-open")) {
+        event.preventDefault();
+        finishReveal();
+      } else if (imageOverlay.classList.contains("is-open")) {
+        event.preventDefault();
+        toggleBookPage();
+      }
+    });
+
+    // Back/forward buttons: leaving #s1e3 closes the book, arriving at one opens it (without the reveal).
+    window.addEventListener("popstate", () => {
+      if (routeKeyFromLocation()) {
+        openRouteFromLocation();
+      } else {
+        hideOverlays();
       }
     });
 
@@ -1716,7 +1991,25 @@
     warmNameFont();
     mountHeroVideo();
     prepareRevealVideo();
-    loadCatalog().then(renderCatalog);
+
+    // Paint the list right away (last cached data, or placeholders), then refresh from the API.
+    const cachedCatalog = readCachedCatalog();
+
+    if (cachedCatalog) {
+      catalogData = cachedCatalog;
+    }
+
+    renderCatalog();
+
+    if (cachedCatalog) {
+      openRouteFromLocation();
+    }
+
+    refreshCatalog().finally(() => {
+      if (!cachedCatalog && !overlayWasOpen) {
+        openRouteFromLocation();
+      }
+    });
   </script>
 </body>
 </html>
