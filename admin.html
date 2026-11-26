@@ -381,7 +381,8 @@
       });
 
       if (!response.ok) {
-        setStatus(loginStatus, "密码不正确", true);
+        const result = await response.json().catch(() => ({}));
+        setStatus(loginStatus, result.error || "登录失败", true);
         return;
       }
 
@@ -411,6 +412,10 @@
         })
       });
 
+      if (handleExpiredSession(response)) {
+        return;
+      }
+
       const result = await response.json();
 
       if (!response.ok) {
@@ -438,6 +443,10 @@
         method: "POST",
         body: formData
       });
+
+      if (handleExpiredSession(response)) {
+        return;
+      }
 
       const result = await response.json();
 
@@ -483,7 +492,12 @@
           button.type = "button";
           button.dataset.season = season.season;
           button.dataset.episode = episode.episode;
-          button.innerHTML = `<img src="${episode.thumbnail}" alt=""><span>${episode.title}</span>`;
+          const thumbnail = document.createElement("img");
+          thumbnail.src = episode.thumbnail;
+          thumbnail.alt = "";
+          const label = document.createElement("span");
+          label.textContent = episode.title;
+          button.append(thumbnail, label);
           button.addEventListener("click", () => selectEpisode(season.season, episode.episode));
           list.append(button);
         });
@@ -535,11 +549,20 @@
       adminView.classList.remove("hidden");
     }
 
-    function showLogin() {
+    function showLogin(message = "") {
       adminView.classList.add("hidden");
       loginView.classList.remove("hidden");
       loginForm.reset();
-      setStatus(loginStatus, "");
+      setStatus(loginStatus, message, Boolean(message));
+    }
+
+    function handleExpiredSession(response) {
+      if (response.status !== 401) {
+        return false;
+      }
+
+      showLogin("登录已过期，请重新登录");
+      return true;
     }
 
     function setStatus(element, message, isError = false) {

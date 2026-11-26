@@ -73,6 +73,7 @@ SUPABASE_STORAGE_BUCKET=monster-images
 Koyeb 环境变量同样需要配置以上内容，尤其不要遗漏：
 
 ```text
+ADMIN_PASSWORD=...
 HOST=0.0.0.0
 PORT=7000
 SUPABASE_URL=...
@@ -82,13 +83,24 @@ SUPABASE_STORAGE_BUCKET=monster-images
 
 `SUPABASE_SERVICE_ROLE_KEY` 只能放在本地 `.env` 和 Koyeb 环境变量里，不要放到 Cloudflare Pages 或前端代码。
 
+`ADMIN_PASSWORD` 没有默认值：未设置或仍是示例值 `change-me` 时，后台登录直接禁用（`/api/catalog` 照常工作）。建议用 12 位以上的随机密码，少于 12 位启动时会打印警告。
+
 可选变量：
 
 ```text
 CATALOG_CACHE_TTL_MS=3600000
+TRUST_PROXY=1
 ```
 
-用于调整 `/api/catalog` 后端内存缓存时间，单位毫秒；未设置时默认 1 小时。
+- `CATALOG_CACHE_TTL_MS`：调整 `/api/catalog` 后端内存缓存时间，单位毫秒；未设置时默认 1 小时。
+- `TRUST_PROXY`：服务跑在反向代理后面（如 Koyeb）时填代理层数，登录限速才能按真实客户端 IP 计数。不设置时所有请求共用代理的 IP，等于全站共用一个计数。直接对外暴露、前面没有代理时不要设置，否则客户端可以伪造 `X-Forwarded-For`。
+
+## 后台安全
+
+- 登录失败限速：同一客户端 15 分钟内最多失败 5 次；全站 15 分钟内累计失败 50 次后，所有人都要等这一窗口结束才能再试。触发时接口返回 `429` 和 `Retry-After`。
+- 会话：登录后发随机令牌，只保存在 Node 进程内存里，7 天过期；退出时服务端立即作废。服务重启、重新部署或 Koyeb 实例休眠后需要重新登录。
+- Cookie：`HttpOnly`、`SameSite=Strict`，HTTPS 访问（含代理转发的 `X-Forwarded-Proto: https`）时带 `Secure`。
+- 静态文件白名单：后端只对外提供 `/`、`/admin`、`/assets/images/`、`/assets/videos/`、`/data/`。`.git`、`logs`、`node_modules`、`assets/source`、源码和 README 都不会再被访问到。
 
 ## 后台功能
 

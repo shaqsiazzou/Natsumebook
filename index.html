@@ -1429,7 +1429,16 @@
           const card = document.createElement("button");
           card.className = "episode-card";
           card.type = "button";
-          card.innerHTML = `<img src="${episodeData.thumbnail}" alt="${episodeData.title} 妖怪图片" loading="lazy" decoding="async" width="320" height="180"><span>${episodeData.title}</span>`;
+          const thumbnail = document.createElement("img");
+          thumbnail.src = episodeData.thumbnail;
+          thumbnail.alt = `${episodeData.title} 妖怪图片`;
+          thumbnail.loading = "lazy";
+          thumbnail.decoding = "async";
+          thumbnail.width = 320;
+          thumbnail.height = 180;
+          const label = document.createElement("span");
+          label.textContent = episodeData.title;
+          card.append(thumbnail, label);
           card.addEventListener("click", () => playEpisode(episodeData));
           grid.append(card);
         });

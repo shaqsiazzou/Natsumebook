@@ -31,8 +31,23 @@ const catalogCache = {
   pending: null
 };
 
-const adminPassword = process.env.ADMIN_PASSWORD || "960718";
-const sessionToken = crypto.createHmac("sha256", adminPassword).update("nazumi-admin").digest("hex");
+const adminPassword = readAdminPassword(process.env.ADMIN_PASSWORD);
+const adminPasswordDigest = adminPassword ? sha256(adminPassword) : null;
+const sessionCookieName = "nazumi_admin";
+const sessionTtlMs = 7 * 24 * 60 * 60 * 1000;
+const sessions = new Map();
+const loginLimiter = createLoginLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxFailuresPerClient: 5,
+  maxFailuresGlobal: 50
+});
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+
+app.disable("x-powered-by");
+
+if (trustProxy !== undefined) {
+  app.set("trust proxy", trustProxy);
+}
 
 app.use(express.json({ limit: "1mb" }));
 
@@ -45,17 +60,39 @@ app.get("/transparent-video-demo.html", (_request, response) => {
 });
 
 app.post("/api/admin/login", (request, response) => {
-  if (String(request.body?.password || "") !== adminPassword) {
+  if (!adminPasswordDigest) {
+    response.status(503).json({ error: "后台未配置 ADMIN_PASSWORD，暂时无法登录" });
+    return;
+  }
+
+  const clientKey = request.ip || "unknown";
+  const retryAfterMs = loginLimiter.retryAfter(clientKey);
+
+  if (retryAfterMs > 0) {
+    response.setHeader("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
+    response.status(429).json({ error: `尝试次数过多，请 ${Math.ceil(retryAfterMs / 60000)} 分钟后再试` });
+    return;
+  }
+
+  if (!passwordMatches(String(request.body?.password || ""))) {
+    loginLimiter.recordFailure(clientKey);
     response.status(401).json({ error: "密码不正确" });
     return;
   }
 
-  response.setHeader("Set-Cookie", buildCookie(sessionToken));
+  loginLimiter.reset(clientKey);
+  response.setHeader("Set-Cookie", buildSessionCookie(request, createSession(), sessionTtlMs));
   response.json({ ok: true });
 });
 
-app.post("/api/admin/logout", (_request, response) => {
-  response.setHeader("Set-Cookie", "nazumi_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+app.post("/api/admin/logout", (request, response) => {
+  const token = readCookie(request.headers.cookie || "", sessionCookieName);
+
+  if (token) {
+    sessions.delete(token);
+  }
+
+  response.setHeader("Set-Cookie", buildSessionCookie(request, "", 0));
   response.json({ ok: true });
 });
 
@@ -141,6 +178,17 @@ app.post(
   })
 );
 
+// Only serve what the public pages need; never the project root (.git, logs, node_modules, sources).
+const publicStaticOptions = { dotfiles: "ignore", index: false };
+
+app.get(["/", "/index.html"], (_request, response) => {
+  response.sendFile(path.join(__dirname, "index.html"));
+});
+
+app.use("/assets/images", express.static(path.join(__dirname, "assets/images"), publicStaticOptions));
+app.use("/assets/videos", express.static(path.join(__dirname, "assets/videos"), publicStaticOptions));
+app.use("/data", express.static(path.join(__dirname, "data"), publicStaticOptions));
+
 app.use((error, _request, response, next) => {
   console.error(error);
 
@@ -151,8 +199,6 @@ app.use((error, _request, response, next) => {
 
   response.status(500).json({ error: "服务器出错，请稍后再试" });
 });
-
-app.use(express.static(__dirname));
 
 app.listen(port, host, () => {
   console.log(`Natsumebook server: http://${host}:${port}/`);
@@ -189,12 +235,149 @@ async function loadEnv() {
   }
 }
 
-function buildCookie(value) {
-  return `nazumi_admin=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800`;
+function readAdminPassword(value) {
+  const password = String(value || "");
+
+  if (!password || password === "change-me") {
+    console.warn("ADMIN_PASSWORD 未设置（或仍是示例值 change-me），后台登录已禁用。");
+    return "";
+  }
+
+  if (password.length < 12) {
+    console.warn("ADMIN_PASSWORD 少于 12 位，建议换成更长的随机密码。");
+  }
+
+  return password;
+}
+
+function sha256(value) {
+  return crypto.createHash("sha256").update(value).digest();
+}
+
+function passwordMatches(candidate) {
+  return crypto.timingSafeEqual(sha256(candidate), adminPasswordDigest);
+}
+
+function parseTrustProxy(value) {
+  if (value === undefined || value === "") {
+    return undefined;
+  }
+
+  if (value === "true" || value === "false") {
+    return value === "true";
+  }
+
+  const hops = Number(value);
+  return Number.isInteger(hops) ? hops : value;
+}
+
+// Fixed-window failure counter: per client, plus a global cap so rotating IPs can't brute-force.
+function createLoginLimiter({ windowMs, maxFailuresPerClient, maxFailuresGlobal }) {
+  const clients = new Map();
+  const global = { count: 0, resetAt: 0 };
+
+  function liveEntry(entry, now) {
+    return entry && entry.resetAt > now ? entry : null;
+  }
+
+  function bump(entry, now) {
+    if (entry.resetAt <= now) {
+      entry.count = 0;
+      entry.resetAt = now + windowMs;
+    }
+
+    entry.count += 1;
+  }
+
+  return {
+    retryAfter(key, now = Date.now()) {
+      const client = liveEntry(clients.get(key), now);
+      const globalEntry = liveEntry(global, now);
+      let waitMs = 0;
+
+      if (client && client.count >= maxFailuresPerClient) {
+        waitMs = client.resetAt - now;
+      }
+
+      if (globalEntry && globalEntry.count >= maxFailuresGlobal) {
+        waitMs = Math.max(waitMs, globalEntry.resetAt - now);
+      }
+
+      return waitMs;
+    },
+
+    recordFailure(key, now = Date.now()) {
+      for (const [clientKey, entry] of clients) {
+        if (entry.resetAt <= now) {
+          clients.delete(clientKey);
+        }
+      }
+
+      const client = clients.get(key) || { count: 0, resetAt: 0 };
+      bump(client, now);
+      clients.set(key, client);
+      bump(global, now);
+    },
+
+    reset(key) {
+      clients.delete(key);
+    }
+  };
+}
+
+function createSession() {
+  const now = Date.now();
+
+  for (const [token, expiresAt] of sessions) {
+    if (expiresAt <= now) {
+      sessions.delete(token);
+    }
+  }
+
+  const token = crypto.randomBytes(32).toString("base64url");
+  sessions.set(token, now + sessionTtlMs);
+  return token;
+}
+
+function hasValidSession(request) {
+  const token = readCookie(request.headers.cookie || "", sessionCookieName);
+  const expiresAt = token ? sessions.get(token) : undefined;
+
+  if (!expiresAt) {
+    return false;
+  }
+
+  if (expiresAt <= Date.now()) {
+    sessions.delete(token);
+    return false;
+  }
+
+  return true;
+}
+
+function isHttpsRequest(request) {
+  const forwardedProto = String(request.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+  return request.secure || forwardedProto === "https";
+}
+
+function buildSessionCookie(request, value, maxAgeMs) {
+  const parts = [
+    `${sessionCookieName}=${value}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${Math.floor(maxAgeMs / 1000)}`
+  ];
+
+  if (isHttpsRequest(request)) {
+    parts.push("Secure");
+  }
+
+  return parts.join("; ");
 }
 
 function requireAdmin(request, response, next) {
-  if (readCookie(request.headers.cookie || "", "nazumi_admin") !== sessionToken) {
+  if (!hasValidSession(request)) {
     response.status(401).json({ error: "需要登录" });
     return;
   }
