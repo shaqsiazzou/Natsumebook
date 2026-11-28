@@ -216,13 +216,9 @@ node --check server.mjs
 ```bash
 git add <files>
 git commit -m "描述这次改动"
-git push -u "https://x-access-token:${GITHUB_TOKEN:-$GH_TOKEN}@github.com/shaqsiazzou/Natsumebook.git" main
-git remote set-url origin https://github.com/shaqsiazzou/Natsumebook.git
-git branch --unset-upstream || true
-git fetch origin main
-git branch --set-upstream-to=origin/main main
+git push origin main
 ```
 
-这里需要临时 token URL，是因为当前环境的 git credential helper 会尝试调用不存在的 `gh` 命令。推送后一定要把 remote URL 清回普通 GitHub 地址，避免 token 留在 git 配置里。
+服务器上的 `gh` 登录的是 `xiu14`，它是仓库协作者（write 权限，2026-11-28 加入）；git 通过 `gh auth git-credential` 取凭据，不需要把 token 拼进 remote URL。推送后 Cloudflare Pages 会自动更新前台，Koyeb 后端仍需按上面「Koyeb CLI 运维」手动重新部署。
 
 注意：本地可能存在未提交的 `data/catalog.json` 内容编辑。UI/逻辑改动通常不要顺手提交它；线上图鉴内容以后以 Supabase 为准。
