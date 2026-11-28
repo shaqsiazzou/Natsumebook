@@ -769,7 +769,8 @@
 
     .book-name-page {
       z-index: 2;
-      padding: 10% 8%;
+      padding: 10% 8% 17%;
+      container-type: size;
       background: transparent;
       box-shadow: none;
       transform-origin: 50% 0%;
@@ -840,6 +841,8 @@
       color: rgba(56, 43, 29, 0.72);
       font-family: "Kaisei Decol", "Noto Serif SC", "Songti SC", serif;
       font-size: clamp(52px, 14vw, 76px);
+      /* Long names shrink so the single column (about 1.18em per character) stays above the flip hint. */
+      font-size: min(clamp(52px, 14vw, 76px), calc(100cqh / (var(--name-chars, 4) * 1.22)));
       font-weight: 500;
       letter-spacing: 0.18em;
       line-height: 1.22;
@@ -894,18 +897,49 @@
       outline-offset: 4px;
     }
 
+    /* Sits in the name page's enlarged bottom padding, in the book title's font; breathes slowly so it gets noticed. */
     .flip-hint {
       position: absolute;
       right: 0;
       bottom: 5%;
       left: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.8em;
       margin: 0;
-      color: rgba(56, 43, 29, 0.6);
-      font-family: "Noto Serif SC", "Songti SC", serif;
-      font-size: 13px;
-      letter-spacing: 0.36em;
-      text-align: center;
+      color: rgba(44, 36, 27, 0.78);
+      font-size: clamp(14px, 3.6vw, 17px);
+      font-weight: 500;
+      letter-spacing: 0.3em;
+      line-height: 1.4;
       pointer-events: none;
+      animation: flipHintBreathe 2.6s ease-in-out 0.8s infinite;
+    }
+
+    /* Cancels the trailing letter-spacing so the text sits centred between the two rules. */
+    .flip-hint span {
+      margin-right: -0.3em;
+    }
+
+    .flip-hint::before,
+    .flip-hint::after {
+      width: 1.8em;
+      height: 1px;
+      content: "";
+      background: currentColor;
+      opacity: 0.5;
+    }
+
+    @keyframes flipHintBreathe {
+      0%,
+      100% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0.45;
+      }
     }
 
     .flip-hint[hidden] {
@@ -1349,7 +1383,7 @@
       <div class="monster-slot" id="monsterSlot" role="button" tabindex="0" aria-label="翻页，查看妖怪图片">
         <div class="book-page book-name-page">
           <span class="monster-name-text" id="monsterNameText"></span>
-          <p class="flip-hint" id="flipHint">轻触翻页</p>
+          <p class="flip-hint" id="flipHint"><span>轻触翻页</span></p>
         </div>
         <div class="book-page book-image-page">
           <img id="monsterImage" src="assets/images/monsters/thumbs/placeholder.webp" alt="" draggable="false">
@@ -1768,10 +1802,13 @@
     }
 
     function fillBookPage() {
+      const displayName = selectedName || selectedTitle;
+
       imageTitle.textContent = selectedTitle;
-      monsterNameText.textContent = selectedName || selectedTitle;
+      monsterNameText.textContent = displayName;
+      monsterNameText.style.setProperty("--name-chars", String(Math.max(Array.from(displayName).length, 1)));
       monsterImage.src = selectedImage;
-      monsterImage.alt = `${selectedName || selectedTitle} 的图鉴插画`;
+      monsterImage.alt = `${displayName} 的图鉴插画`;
     }
 
     function showMonsterImage() {
